@@ -372,6 +372,50 @@ impl MessageBuilder {
         self
     }
 
+    pub fn arg_bool(mut self, v: bool) -> Self {
+        let sig = self.signature.get_or_insert_with(String::new);
+        sig.push('b');
+
+        // Align to 4 bytes
+        let padding = (4 - (self.body.len() % 4)) % 4;
+        for _ in 0..padding {
+            self.body.put_u8(0);
+        }
+
+        self.body.put_u32_le(if v { 1 } else { 0 });
+        self
+    }
+
+    pub fn arg_string_array(mut self, strings: &[&str]) -> Self {
+        let sig = self.signature.get_or_insert_with(String::new);
+        sig.push_str("as");
+
+        // Align to 4 bytes for array length
+        let padding = (4 - (self.body.len() % 4)) % 4;
+        for _ in 0..padding {
+            self.body.put_u8(0);
+        }
+
+        // Calculate array content length
+        let mut content = BytesMut::new();
+        for s in strings {
+            // Align to 4 bytes
+            let padding = (4 - (content.len() % 4)) % 4;
+            for _ in 0..padding {
+                content.put_u8(0);
+            }
+
+            let bytes = s.as_bytes();
+            content.put_u32_le(bytes.len() as u32);
+            content.extend_from_slice(bytes);
+            content.put_u8(0);
+        }
+
+        self.body.put_u32_le(content.len() as u32);
+        self.body.extend_from_slice(&content);
+        self
+    }
+
     pub fn build(self) -> Message {
         let mut header_fields = BytesMut::new();
 
@@ -635,5 +679,57 @@ impl Message {
             self.body[aligned + 2],
             self.body[aligned + 3],
         ]))
+    }
+
+    /// Read body as a boolean (D-Bus boolean is 4 bytes)
+    pub fn read_body_bool(&self) -> Option<bool> {
+        self.read_body_uint32().map(|v| v != 0)
+    }
+
+    /// Read body as an array of strings
+    pub fn read_body_string_array(&self) -> Option<Vec<String>> {
+        if self.body.len() < 4 {
+            return None;
+        }
+
+        // Array length in bytes
+        let array_len = u32::from_le_bytes([
+            self.body[0],
+            self.body[1],
+            self.body[2],
+            self.body[3],
+        ]) as usize;
+
+        let mut pos = 4;
+        let end = pos + array_len;
+        let mut result = Vec::new();
+
+        while pos < end && pos + 4 <= self.body.len() {
+            // Align to 4 bytes
+            pos = (pos + 3) & !3;
+
+            if pos + 4 > self.body.len() {
+                break;
+            }
+
+            let str_len = u32::from_le_bytes([
+                self.body[pos],
+                self.body[pos + 1],
+                self.body[pos + 2],
+                self.body[pos + 3],
+            ]) as usize;
+            pos += 4;
+
+            if pos + str_len > self.body.len() {
+                break;
+            }
+
+            if let Ok(s) = String::from_utf8(self.body[pos..pos + str_len].to_vec()) {
+                result.push(s);
+            }
+            pos += str_len + 1; // +1 for NUL
+        }
+
+        Some(result)
     }
 }
