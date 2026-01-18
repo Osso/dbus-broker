@@ -224,7 +224,11 @@ pub enum AuthState {
 
 pub fn parse_auth_line(line: &str) -> Option<AuthResponse> {
     let line = line.trim();
-    if line.starts_with("AUTH EXTERNAL") {
+    if line == "AUTH EXTERNAL" {
+        // Two-step auth: no UID provided, need to request DATA
+        Some(AuthResponse::AuthExternalNoUid)
+    } else if line.starts_with("AUTH EXTERNAL ") {
+        // One-step auth: UID provided directly
         Some(AuthResponse::AuthExternal)
     } else if line == "AUTH" {
         Some(AuthResponse::AuthAnonymous)
@@ -232,6 +236,8 @@ pub fn parse_auth_line(line: &str) -> Option<AuthResponse> {
         Some(AuthResponse::Begin)
     } else if line.starts_with("NEGOTIATE_UNIX_FD") {
         Some(AuthResponse::NegotiateUnixFd)
+    } else if line.starts_with("DATA") {
+        Some(AuthResponse::Data)
     } else {
         None
     }
@@ -240,9 +246,11 @@ pub fn parse_auth_line(line: &str) -> Option<AuthResponse> {
 #[derive(Debug)]
 pub enum AuthResponse {
     AuthExternal,
+    AuthExternalNoUid,
     AuthAnonymous,
     Begin,
     NegotiateUnixFd,
+    Data,
 }
 
 // ============================================================================
@@ -270,15 +278,21 @@ impl MessageBuilder {
     }
 
     pub fn method_return() -> Self {
-        Self::new(MessageType::MethodReturn)
+        let mut builder = Self::new(MessageType::MethodReturn);
+        builder.flags = MessageFlags::NO_REPLY_EXPECTED;
+        builder
     }
 
     pub fn error() -> Self {
-        Self::new(MessageType::Error)
+        let mut builder = Self::new(MessageType::Error);
+        builder.flags = MessageFlags::NO_REPLY_EXPECTED;
+        builder
     }
 
     pub fn signal() -> Self {
-        Self::new(MessageType::Signal)
+        let mut builder = Self::new(MessageType::Signal);
+        builder.flags = MessageFlags::NO_REPLY_EXPECTED;
+        builder
     }
 
     fn new(message_type: MessageType) -> Self {
@@ -343,17 +357,18 @@ impl MessageBuilder {
         let sig = self.signature.get_or_insert_with(String::new);
         sig.push('s');
 
+        // Align to 4 bytes before writing (strings need 4-byte alignment for length prefix)
+        let padding = (4 - (self.body.len() % 4)) % 4;
+        for _ in 0..padding {
+            self.body.put_u8(0);
+        }
+
         // Write string to body: u32 length + bytes + NUL
+        // Note: No trailing padding - padding is only added BEFORE the next element
         let bytes = s.as_bytes();
         self.body.put_u32_le(bytes.len() as u32);
         self.body.extend_from_slice(bytes);
         self.body.put_u8(0); // NUL terminator
-
-        // Pad to 4-byte boundary (strings are 4-byte aligned)
-        let padding = (4 - ((bytes.len() + 1) % 4)) % 4;
-        for _ in 0..padding {
-            self.body.put_u8(0);
-        }
 
         self
     }
@@ -453,15 +468,16 @@ impl MessageBuilder {
             });
         }
 
-        if let Some(ref dest) = self.destination {
-            write_header_field(&mut header_fields, HeaderField::Destination as u8, b"s", |buf| {
-                write_string(buf, dest);
-            });
-        }
-
+        // Note: SENDER before DESTINATION matches dbus-daemon behavior
         if let Some(ref sender) = self.sender {
             write_header_field(&mut header_fields, HeaderField::Sender as u8, b"s", |buf| {
                 write_string(buf, sender);
+            });
+        }
+
+        if let Some(ref dest) = self.destination {
+            write_header_field(&mut header_fields, HeaderField::Destination as u8, b"s", |buf| {
+                write_string(buf, dest);
             });
         }
 
@@ -507,10 +523,19 @@ where
     buf.extend_from_slice(signature);
     buf.put_u8(0); // NUL
 
-    // Align for value (depends on type, but usually 4 for strings/uint32)
-    let padding = (4 - (buf.len() % 4)) % 4;
-    for _ in 0..padding {
-        buf.put_u8(0);
+    // Align for value based on type
+    // 's', 'o' (strings) and 'u' (uint32) need 4-byte alignment
+    // 'g' (signature) has 1-byte alignment (no padding needed)
+    let alignment = match signature {
+        b"s" | b"o" | b"u" => 4,
+        b"g" => 1,
+        _ => 4, // default to 4
+    };
+    if alignment > 1 {
+        let padding = (alignment - (buf.len() % alignment)) % alignment;
+        for _ in 0..padding {
+            buf.put_u8(0);
+        }
     }
 
     // Value
@@ -631,6 +656,11 @@ impl Message {
         self.get_header_field(HeaderField::Destination)
     }
 
+    /// Get the path header field
+    pub fn path(&self) -> Option<String> {
+        self.get_header_field(HeaderField::Path)
+    }
+
     /// Get the interface header field
     pub fn interface(&self) -> Option<String> {
         self.get_header_field(HeaderField::Interface)
@@ -639,6 +669,11 @@ impl Message {
     /// Get the member header field
     pub fn member(&self) -> Option<String> {
         self.get_header_field(HeaderField::Member)
+    }
+
+    /// Get the sender header field
+    pub fn sender(&self) -> Option<String> {
+        self.get_header_field(HeaderField::Sender)
     }
 
     /// Get the error name (for error messages)
