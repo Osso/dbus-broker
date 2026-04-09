@@ -88,16 +88,13 @@ impl ServiceRegistry {
         let mut count = 0;
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().map(|e| e == "service").unwrap_or(false) {
-                match ServiceFile::parse_file(&path) {
-                    Ok(service) => {
-                        self.add_service(service);
-                        count += 1;
-                    }
-                    Err(e) => {
-                        tracing::warn!("Failed to parse {}: {}", path.display(), e);
-                    }
-                }
+            if !is_service_file(&path) {
+                continue;
+            }
+
+            if let Some(service) = load_service(&path) {
+                self.add_service(service);
+                count += 1;
             }
         }
 
@@ -124,6 +121,23 @@ impl ServiceRegistry {
                     tracing::warn!("Failed to load services from {}: {}", dir.display(), e);
                 }
             }
+        }
+    }
+}
+
+fn is_service_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "service")
+}
+
+fn load_service(path: &std::path::Path) -> Option<ServiceFile> {
+    let path = path.to_path_buf();
+
+    match ServiceFile::parse_file(&path) {
+        Ok(service) => Some(service),
+        Err(error) => {
+            tracing::warn!("Failed to parse {}: {}", path.display(), error);
+            None
         }
     }
 }
