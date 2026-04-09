@@ -201,43 +201,20 @@ fn align8(n: usize) -> usize {
 impl Message {
     /// Read body as a single string
     pub fn read_body_string(&self) -> Option<String> {
-        if self.body.len() < 4 {
-            return None;
-        }
-        let len =
-            u32::from_le_bytes([self.body[0], self.body[1], self.body[2], self.body[3]]) as usize;
-        if self.body.len() < 4 + len {
-            return None;
-        }
-        String::from_utf8(self.body[4..4 + len].to_vec()).ok()
+        let len = read_le_u32(&self.body, 0)? as usize;
+        let data = self.body.get(4..4 + len)?;
+        String::from_utf8(data.to_vec()).ok()
     }
 
     /// Read body as a single uint32
     pub fn read_body_uint32(&self) -> Option<u32> {
-        if self.body.len() < 4 {
-            return None;
-        }
-        Some(u32::from_le_bytes([
-            self.body[0],
-            self.body[1],
-            self.body[2],
-            self.body[3],
-        ]))
+        read_le_u32(&self.body, 0)
     }
 
     /// Read uint32 at a specific offset (with 4-byte alignment)
     pub fn read_body_uint32_at_offset(&self, offset: usize) -> Option<u32> {
-        // Align to 4 bytes
-        let aligned = (offset + 3) & !3;
-        if aligned + 4 > self.body.len() {
-            return None;
-        }
-        Some(u32::from_le_bytes([
-            self.body[aligned],
-            self.body[aligned + 1],
-            self.body[aligned + 2],
-            self.body[aligned + 3],
-        ]))
+        let aligned = align4(offset);
+        read_le_u32(&self.body, aligned)
     }
 
     /// Read body as a boolean (D-Bus boolean is 4 bytes)
@@ -247,46 +224,36 @@ impl Message {
 
     /// Read body as an array of strings
     pub fn read_body_string_array(&self) -> Option<Vec<String>> {
-        if self.body.len() < 4 {
-            return None;
-        }
-
-        // Array length in bytes
-        let array_len =
-            u32::from_le_bytes([self.body[0], self.body[1], self.body[2], self.body[3]]) as usize;
-
+        let array_len = read_le_u32(&self.body, 0)? as usize;
         let mut pos = 4;
         let end = pos + array_len;
         let mut result = Vec::new();
 
-        while pos < end && pos + 4 <= self.body.len() {
-            // Align to 4 bytes
-            pos = (pos + 3) & !3;
-
-            if pos + 4 > self.body.len() {
-                break;
-            }
-
-            let str_len = u32::from_le_bytes([
-                self.body[pos],
-                self.body[pos + 1],
-                self.body[pos + 2],
-                self.body[pos + 3],
-            ]) as usize;
+        while pos < end {
+            pos = align4(pos);
+            let str_len = read_le_u32(&self.body, pos)? as usize;
             pos += 4;
 
-            if pos + str_len > self.body.len() {
-                break;
-            }
-
-            if let Ok(s) = String::from_utf8(self.body[pos..pos + str_len].to_vec()) {
+            let data = self.body.get(pos..pos + str_len)?;
+            if let Ok(s) = String::from_utf8(data.to_vec()) {
                 result.push(s);
             }
-            pos += str_len + 1; // +1 for NUL
+            pos += str_len + 1; // +1 for NUL terminator
         }
 
         Some(result)
     }
+}
+
+/// Read a little-endian u32 at `offset`, returning None if out of bounds.
+fn read_le_u32(buf: &[u8], offset: usize) -> Option<u32> {
+    let bytes = buf.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// Align to 4-byte boundary
+fn align4(n: usize) -> usize {
+    (n + 3) & !3
 }
 
 fn parse_endianness(byte: u8) -> Result<Endianness, ProtocolError> {

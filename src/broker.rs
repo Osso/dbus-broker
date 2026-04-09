@@ -213,19 +213,18 @@ impl Broker {
     ) {
         let signal = self.build_name_owner_changed_signal(name, old_owner, new_owner);
 
-        // Broadcast to all connections that have called Hello, except one
         let hello_received = self.inner.hello_received.read().await;
         let connections = self.inner.connections.read().await;
         let match_rules = self.inner.match_rules.read().await;
 
-        for conn_id in hello_received.iter() {
-            if *conn_id != except_conn {
-                // Check if this connection should receive the signal based on match rules
-                if self.should_receive_signal(*conn_id, &signal, &match_rules) {
-                    if let Some(handle) = connections.get(conn_id) {
-                        let _ = handle.tx.send(signal.clone()).await;
-                    }
-                }
+        let recipients = hello_received
+            .iter()
+            .filter(|id| **id != except_conn)
+            .filter(|id| self.should_receive_signal(**id, &signal, &match_rules));
+
+        for conn_id in recipients {
+            if let Some(handle) = connections.get(conn_id) {
+                let _ = handle.tx.send(signal.clone()).await;
             }
         }
     }
