@@ -141,3 +141,127 @@ fn load_service(path: &std::path::Path) -> Option<ServiceFile> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_service(dir: &std::path::Path, name: &str, contents: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn parse_file_sets_source_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_service(
+            dir.path(),
+            "org.example.App.service",
+            "[D-BUS Service]\nName=org.example.App\nExec=/usr/bin/app\n",
+        );
+
+        let service = ServiceFile::parse_file(&path).unwrap();
+
+        assert_eq!(service.name, "org.example.App");
+        assert_eq!(service.exec, "/usr/bin/app");
+        assert_eq!(service.path, path);
+    }
+
+    #[test]
+    fn parse_ignores_other_sections_and_unknown_keys() {
+        let service = ServiceFile::parse(
+            "[Other]\nName=ignored\nExec=/bin/ignored\n[D-BUS Service]\nName=org.example.App\nExec=/usr/bin/app\nSystemdService=ignored.service\n",
+        )
+        .unwrap();
+
+        assert_eq!(service.name, "org.example.App");
+        assert_eq!(service.exec, "/usr/bin/app");
+    }
+
+    #[test]
+    fn parse_file_reports_read_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.service");
+
+        let error = ServiceFile::parse_file(&path).unwrap_err();
+
+        assert!(error.contains("Failed to read"));
+        assert!(error.contains("missing.service"));
+    }
+
+    #[test]
+    fn load_directory_loads_only_valid_service_files() {
+        let dir = tempfile::tempdir().unwrap();
+        write_service(
+            dir.path(),
+            "org.example.One.service",
+            "[D-BUS Service]\nName=org.example.One\nExec=/usr/bin/one\n",
+        );
+        write_service(
+            dir.path(),
+            "org.example.Two.service",
+            "[D-BUS Service]\nName=org.example.Two\nExec=/usr/bin/two\n",
+        );
+        write_service(dir.path(), "ignored.txt", "not a service");
+        write_service(
+            dir.path(),
+            "broken.service",
+            "[D-BUS Service]\nName=org.example.Broken\n",
+        );
+
+        let mut registry = ServiceRegistry::new();
+        let count = registry.load_directory(&dir.path().to_path_buf()).unwrap();
+
+        assert_eq!(count, 2);
+        assert_eq!(
+            registry
+                .get_service("org.example.One")
+                .map(|service| service.exec.as_str()),
+            Some("/usr/bin/one")
+        );
+        assert_eq!(
+            registry
+                .get_service("org.example.Two")
+                .map(|service| service.exec.as_str()),
+            Some("/usr/bin/two")
+        );
+        assert!(registry.get_service("org.example.Broken").is_none());
+    }
+
+    #[test]
+    fn load_directory_reports_missing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let mut registry = ServiceRegistry::new();
+
+        let error = registry.load_directory(&missing).unwrap_err();
+
+        assert!(error.contains("Failed to read directory"));
+    }
+
+    #[test]
+    fn service_file_extension_filter_is_exact() {
+        assert!(is_service_file(std::path::Path::new("app.service")));
+        assert!(!is_service_file(std::path::Path::new("app.service.bak")));
+        assert!(!is_service_file(std::path::Path::new("service")));
+    }
+
+    #[test]
+    fn load_service_returns_none_for_invalid_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_service(
+            dir.path(),
+            "broken.service",
+            "[D-BUS Service]\nName=broken\n",
+        );
+
+        assert!(load_service(&path).is_none());
+    }
+
+    #[test]
+    fn load_standard_directories_is_best_effort() {
+        let mut registry = ServiceRegistry::new();
+        registry.load_standard_directories();
+    }
+}

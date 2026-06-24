@@ -83,3 +83,60 @@ fn message_type_name(message_type: MessageType) -> Option<&'static str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::MessageBuilder;
+
+    #[test]
+    fn parse_handles_quotes_empty_parts_and_unknown_keys() {
+        let rule = MatchRule::parse(
+            "type='signal', sender=\"org.example.App\", interface='org.example.Interface', ,unknown='ignored'",
+        )
+        .unwrap();
+
+        assert_eq!(rule.message_type.as_deref(), Some("signal"));
+        assert_eq!(rule.sender.as_deref(), Some("org.example.App"));
+        assert_eq!(rule.interface.as_deref(), Some("org.example.Interface"));
+        assert_eq!(rule.member, None);
+    }
+
+    #[test]
+    fn parse_rejects_parts_without_equals() {
+        let error = MatchRule::parse("type='signal',broken").unwrap_err();
+        assert!(error.contains("Invalid match rule part: broken"));
+    }
+
+    #[test]
+    fn matches_all_supported_fields() {
+        let message = MessageBuilder::signal()
+            .sender(":1.4")
+            .destination(":1.5")
+            .path("/org/example")
+            .interface("org.example.Interface")
+            .member("Changed")
+            .build();
+        let rule = MatchRule::parse(
+            "type='signal',sender=':1.4',destination=':1.5',path='/org/example',interface='org.example.Interface',member='Changed'",
+        )
+        .unwrap();
+
+        assert!(rule.matches(&message));
+
+        let wrong_member = MatchRule::parse("member='Other'").unwrap();
+        assert!(!wrong_member.matches(&message));
+
+        let wrong_type = MatchRule::parse("type='method_call'").unwrap();
+        assert!(!wrong_type.matches(&message));
+    }
+
+    #[test]
+    fn invalid_message_type_never_matches_specific_type() {
+        let message = MessageBuilder::method_call().build();
+        let rule = MatchRule::parse("type='invalid'").unwrap();
+
+        assert!(!rule.matches(&message));
+        assert_eq!(message_type_name(MessageType::Invalid), None);
+    }
+}

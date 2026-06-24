@@ -287,3 +287,132 @@ fn validate_body_length(body_length: u32) -> Result<(), ProtocolError> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn little_header(body_length: u32, serial: u32, fields_length: u32) -> [u8; 16] {
+        let mut header = [0u8; 16];
+        header[0] = b'l';
+        header[1] = MessageType::MethodCall as u8;
+        header[3] = 1;
+        header[4..8].copy_from_slice(&body_length.to_le_bytes());
+        header[8..12].copy_from_slice(&serial.to_le_bytes());
+        header[12..16].copy_from_slice(&fields_length.to_le_bytes());
+        header
+    }
+
+    fn big_header(body_length: u32, serial: u32, fields_length: u32) -> [u8; 16] {
+        let mut header = [0u8; 16];
+        header[0] = b'B';
+        header[1] = MessageType::Signal as u8;
+        header[3] = 1;
+        header[4..8].copy_from_slice(&body_length.to_be_bytes());
+        header[8..12].copy_from_slice(&serial.to_be_bytes());
+        header[12..16].copy_from_slice(&fields_length.to_be_bytes());
+        header
+    }
+
+    #[test]
+    fn fixed_header_parses_little_and_big_endian_lengths() {
+        let little = FixedHeader::parse(&little_header(4, 7, 8)).unwrap();
+        assert_eq!(little.endianness, Endianness::Little);
+        assert_eq!(little.message_type, MessageType::MethodCall);
+        assert_eq!(little.body_length, 4);
+        assert_eq!(little.serial, 7);
+        assert_eq!(little.header_fields_length, 8);
+        assert_eq!(little.total_size(), FixedHeader::SIZE + 8 + 4);
+
+        let big = FixedHeader::parse(&big_header(12, 9, 6)).unwrap();
+        assert_eq!(big.endianness, Endianness::Big);
+        assert_eq!(big.message_type, MessageType::Signal);
+        assert_eq!(big.body_length, 12);
+        assert_eq!(big.serial, 9);
+        assert_eq!(big.header_fields_length, 6);
+        assert_eq!(big.total_size(), FixedHeader::SIZE + 8 + 12);
+    }
+
+    #[test]
+    fn fixed_header_rejects_invalid_or_incomplete_headers() {
+        assert!(matches!(
+            FixedHeader::parse(&[0; 4]),
+            Err(ProtocolError::Incomplete)
+        ));
+
+        let mut invalid_endian = little_header(0, 1, 0);
+        invalid_endian[0] = b'x';
+        assert!(matches!(
+            FixedHeader::parse(&invalid_endian),
+            Err(ProtocolError::InvalidEndianness(b'x'))
+        ));
+
+        let mut invalid_type = little_header(0, 1, 0);
+        invalid_type[1] = 99;
+        assert!(matches!(
+            FixedHeader::parse(&invalid_type),
+            Err(ProtocolError::InvalidMessageType(99))
+        ));
+
+        assert!(matches!(
+            FixedHeader::parse(&little_header(128 * 1024 * 1024 + 1, 1, 0)),
+            Err(ProtocolError::MessageTooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn message_parse_waits_for_complete_message_and_round_trips() {
+        let message = MessageBuilder::method_call()
+            .path("/org/example")
+            .interface("org.example")
+            .member("Ping")
+            .serial(11)
+            .arg_string("hello")
+            .build();
+        let mut encoded = BytesMut::new();
+        message.write(&mut encoded);
+
+        let mut partial = encoded[..encoded.len() - 1].into();
+        assert!(Message::parse(&mut partial).unwrap().is_none());
+
+        let mut full = encoded.clone();
+        let parsed = Message::parse(&mut full).unwrap().unwrap();
+        assert_eq!(parsed.path(), Some("/org/example".to_string()));
+        assert_eq!(parsed.interface(), Some("org.example".to_string()));
+        assert_eq!(parsed.member(), Some("Ping".to_string()));
+        assert_eq!(parsed.read_body_string(), Some("hello".to_string()));
+        assert!(full.is_empty());
+    }
+
+    #[test]
+    fn body_readers_handle_uint_bool_arrays_and_truncation() {
+        let uint = MessageBuilder::method_return().arg_uint32(42).build();
+        assert_eq!(uint.read_body_uint32(), Some(42));
+        assert_eq!(uint.read_body_bool(), Some(true));
+        assert_eq!(uint.read_body_uint32_at_offset(1), None);
+
+        let array = MessageBuilder::method_return()
+            .arg_string_array(&["one", "two"])
+            .build();
+        assert_eq!(
+            array.read_body_string_array(),
+            Some(vec!["one".to_string(), "two".to_string()])
+        );
+
+        let truncated = Message {
+            header: FixedHeader {
+                endianness: Endianness::Little,
+                message_type: MessageType::MethodReturn,
+                flags: MessageFlags::empty(),
+                protocol_version: 1,
+                body_length: 3,
+                serial: 1,
+                header_fields_length: 0,
+            },
+            header_fields: Bytes::new(),
+            body: Bytes::from_static(&[10, 0, 0]),
+        };
+        assert_eq!(truncated.read_body_string(), None);
+        assert_eq!(truncated.read_body_string_array(), None);
+    }
+}

@@ -310,3 +310,113 @@ fn generate_guid() -> String {
 
     format!("{:032x}", mixed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::MessageBuilder;
+    use tokio::io::{AsyncWriteExt, BufReader};
+
+    fn parse_messages(buf: &[u8]) -> Vec<Message> {
+        let mut bytes = BytesMut::from(buf);
+        let mut messages = Vec::new();
+        while let Some(message) = Message::parse(&mut bytes).unwrap() {
+            messages.push(message);
+        }
+        messages
+    }
+
+    #[tokio::test]
+    async fn authenticate_accepts_external_and_begin() {
+        let input = b"\0AUTH EXTERNAL 31303030\r\nBEGIN\r\n";
+        let mut reader = BufReader::new(&input[..]);
+        let mut writer = Vec::new();
+
+        assert!(authenticate(&mut reader, &mut writer).await.unwrap());
+
+        let output = String::from_utf8(writer).unwrap();
+        assert!(output.starts_with("OK "));
+        assert!(output.ends_with("\r\n"));
+    }
+
+    #[tokio::test]
+    async fn authenticate_rejects_missing_initial_nul() {
+        let input = b"AUTH EXTERNAL 31303030\r\nBEGIN\r\n";
+        let mut reader = BufReader::new(&input[..]);
+        let mut writer = Vec::new();
+
+        assert!(!authenticate(&mut reader, &mut writer).await.unwrap());
+        assert!(writer.is_empty());
+    }
+
+    #[tokio::test]
+    async fn authenticate_handles_data_negotiation_and_invalid_lines() {
+        let input = b"\0AUTH\r\nDATA\r\nNEGOTIATE_UNIX_FD\r\nWHAT\r\nBEGIN\r\n";
+        let mut reader = BufReader::new(&input[..]);
+        let mut writer = Vec::new();
+
+        assert!(authenticate(&mut reader, &mut writer).await.unwrap());
+
+        let output = String::from_utf8(writer).unwrap();
+        assert!(output.contains("OK "));
+        assert!(output.contains("AGREE_UNIX_FD\r\n"));
+        assert!(output.contains("ERROR\r\n"));
+    }
+
+    #[tokio::test]
+    async fn authenticate_requests_data_for_external_without_uid() {
+        let input = b"\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n";
+        let mut reader = BufReader::new(&input[..]);
+        let mut writer = Vec::new();
+
+        assert!(authenticate(&mut reader, &mut writer).await.unwrap());
+
+        let output = String::from_utf8(writer).unwrap();
+        assert!(output.starts_with("DATA\r\nOK "));
+    }
+
+    #[tokio::test]
+    async fn handle_connection_authenticates_and_routes_hello() {
+        let broker = Broker::new();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let task = tokio::spawn(handle_connection_with_uid(server, broker, 1000));
+
+        client
+            .write_all(b"\0AUTH EXTERNAL 31303030\r\nBEGIN\r\n")
+            .await
+            .unwrap();
+
+        let hello = MessageBuilder::method_call()
+            .destination("org.freedesktop.DBus")
+            .path("/org/freedesktop/DBus")
+            .interface("org.freedesktop.DBus")
+            .member("Hello")
+            .serial(1)
+            .build();
+        let mut request = BytesMut::new();
+        hello.write(&mut request);
+        client.write_all(&request).await.unwrap();
+
+        let mut response = vec![0; 4096];
+        let read = client.read(&mut response).await.unwrap();
+        let response = &response[..read];
+        let auth_end = response
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .map(|pos| pos + 2)
+            .expect("auth OK line");
+        let auth_reply = std::str::from_utf8(&response[..auth_end]).unwrap();
+        assert!(auth_reply.starts_with("OK "));
+
+        let messages = parse_messages(&response[auth_end..]);
+        assert!(messages.iter().any(|message| {
+            message.header.message_type == MessageType::MethodReturn
+                && message
+                    .read_body_string()
+                    .is_some_and(|name| name.starts_with(":1."))
+        }));
+
+        client.shutdown().await.unwrap();
+        task.await.unwrap().unwrap();
+    }
+}

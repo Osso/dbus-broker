@@ -118,3 +118,41 @@ fn read_u32(data: &[u8], pos: usize) -> Option<u32> {
         *data.get(pos + 3)?,
     ]))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::MessageBuilder;
+
+    #[test]
+    fn extracts_error_name_and_signature_fields() {
+        let message = MessageBuilder::error()
+            .error_name("org.example.Error")
+            .reply_serial(7)
+            .arg_string("boom")
+            .build();
+
+        assert_eq!(
+            message.get_error_name(),
+            Some("org.example.Error".to_string())
+        );
+        assert_eq!(
+            message.get_header_field(HeaderField::Signature),
+            Some("s".to_string())
+        );
+        assert_eq!(message.get_header_field(HeaderField::ReplySerial), None);
+    }
+
+    #[test]
+    fn malformed_or_unsupported_header_fields_return_none() {
+        assert!(next_header_field(&[], 0).is_none());
+        assert!(next_header_field(&[HeaderField::Destination as u8, 1, b's'], 0).is_none());
+        assert_eq!(
+            field_value(&MessageBuilder::method_call().build(), b"u", 0),
+            None
+        );
+        assert_eq!(skip_header_value(&[0, 0, 0], 0, b"s"), None);
+        assert_eq!(skip_header_value(&[3, b'a'], 0, b"g"), Some(5));
+        assert_eq!(read_u32(&[1, 2, 3], 0), None);
+    }
+}

@@ -89,3 +89,130 @@ fn peer_uid(fd: std::os::unix::io::RawFd) -> u32 {
         if ret == 0 { cred.uid } else { libc::getuid() }
     }
 }
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+    use crate::protocol::{Message, MessageBuilder, MessageType};
+    use bytes::BytesMut;
+    use std::os::unix::io::AsRawFd;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    fn parse_messages(buf: &[u8]) -> Vec<Message> {
+        let mut bytes = BytesMut::from(buf);
+        let mut messages = Vec::new();
+        while let Some(message) = Message::parse(&mut bytes).unwrap() {
+            messages.push(message);
+        }
+        messages
+    }
+
+    async fn authenticate_and_send_hello(client: &mut UnixStream) -> Vec<u8> {
+        client
+            .write_all(b"\0AUTH EXTERNAL 31303030\r\nBEGIN\r\n")
+            .await
+            .unwrap();
+
+        let hello = MessageBuilder::method_call()
+            .destination("org.freedesktop.DBus")
+            .path("/org/freedesktop/DBus")
+            .interface("org.freedesktop.DBus")
+            .member("Hello")
+            .serial(1)
+            .build();
+        let mut request = BytesMut::new();
+        hello.write(&mut request);
+        client.write_all(&request).await.unwrap();
+
+        let mut response = vec![0; 4096];
+        let read = client.read(&mut response).await.unwrap();
+        response.truncate(read);
+        response
+    }
+
+    fn strip_auth_reply(response: &[u8]) -> &[u8] {
+        let auth_end = response
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .map(|pos| pos + 2)
+            .expect("auth OK line");
+        &response[auth_end..]
+    }
+
+    #[test]
+    fn socket_path_uses_env_or_default() {
+        unsafe {
+            std::env::remove_var("DBUS_BROKER_SOCKET");
+        }
+        assert_eq!(socket_path(), PathBuf::from("/run/user/1000/bus"));
+
+        unsafe {
+            std::env::set_var("DBUS_BROKER_SOCKET", "/tmp/dbus-test-bus");
+        }
+        assert_eq!(socket_path(), PathBuf::from("/tmp/dbus-test-bus"));
+        unsafe {
+            std::env::remove_var("DBUS_BROKER_SOCKET");
+        }
+    }
+
+    #[test]
+    fn remove_stale_socket_ignores_missing_and_removes_existing_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_path_buf();
+        drop(file);
+
+        remove_stale_socket(&path);
+        assert!(!path.exists());
+        remove_stale_socket(&path);
+    }
+
+    #[test]
+    fn peer_uid_reads_unix_peer_credentials() {
+        let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let uid = peer_uid(server.as_raw_fd());
+
+        assert_eq!(uid, unsafe { libc::getuid() });
+        drop(client);
+        drop(server);
+    }
+
+    #[tokio::test]
+    async fn spawn_connection_handles_authenticated_hello() {
+        let broker = broker::Broker::new();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        spawn_connection(server, broker);
+
+        let response = authenticate_and_send_hello(&mut client).await;
+        let messages = parse_messages(strip_auth_reply(&response));
+        assert!(messages.iter().any(|message| {
+            message.header.message_type == MessageType::MethodReturn
+                && message
+                    .read_body_string()
+                    .is_some_and(|name| name.starts_with(":1."))
+        }));
+
+        client.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn accept_connections_accepts_and_spawns_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bus");
+        let listener = UnixListener::bind(&path).unwrap();
+        let task = tokio::spawn(accept_connections(listener, broker::Broker::new()));
+        let mut client = UnixStream::connect(&path).await.unwrap();
+
+        let response = authenticate_and_send_hello(&mut client).await;
+        let messages = parse_messages(strip_auth_reply(&response));
+        assert!(messages.iter().any(|message| {
+            message.header.message_type == MessageType::MethodReturn
+                && message
+                    .read_body_string()
+                    .is_some_and(|name| name.starts_with(":1."))
+        }));
+
+        client.shutdown().await.unwrap();
+        task.abort();
+    }
+}

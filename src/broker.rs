@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::{RwLock, mpsc};
 use tracing::info;
 
-use crate::activation::{ServiceFile, ServiceRegistry};
+#[cfg(test)]
+use crate::activation::ServiceFile;
+use crate::activation::ServiceRegistry;
 use crate::protocol::{Message, MessageBuilder, MessageType};
 
 pub type ConnectionId = u32;
@@ -39,13 +41,15 @@ pub struct ConnectionHandle {
 
 impl Broker {
     pub fn new() -> Self {
+        let mut services = ServiceRegistry::new();
+        services.load_standard_directories();
         Self {
             inner: Arc::new(BrokerInner {
                 connections: RwLock::new(HashMap::new()),
                 names: RwLock::new(HashMap::new()),
                 hello_received: RwLock::new(HashSet::new()),
                 match_rules: RwLock::new(HashMap::new()),
-                services: RwLock::new(ServiceRegistry::new()),
+                services: RwLock::new(services),
                 next_connection_id: AtomicU32::new(1),
                 next_serial: AtomicU32::new(1),
                 bus_id: generate_bus_id(),
@@ -54,12 +58,14 @@ impl Broker {
     }
 
     /// Register an activatable service (for testing or manual registration)
+    #[cfg(test)]
     pub async fn register_activatable_service(&self, service: ServiceFile) {
         let mut services = self.inner.services.write().await;
         services.add_service(service);
     }
 
     /// Check if a service is activatable
+    #[cfg(test)]
     pub async fn is_activatable(&self, name: &str) -> bool {
         let services = self.inner.services.read().await;
         services.get_service(name).is_some()
@@ -311,6 +317,133 @@ pub enum NameRequestResult {
     InQueue = 2,
     NameExists = 3,
     AlreadyOwner = 4,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signal(member: &str) -> Message {
+        MessageBuilder::signal()
+            .path("/org/example")
+            .interface("org.example")
+            .member(member)
+            .sender(":1.test")
+            .build()
+    }
+
+    #[tokio::test]
+    async fn register_connection_uses_current_uid_and_unregister_removes_owned_names() {
+        let broker = Broker::new();
+        let (tx, mut rx) = mpsc::channel(4);
+        let handle = broker.register_connection(tx).await;
+
+        assert_eq!(handle.uid, unsafe { libc::getuid() });
+        assert!(handle.unique_name.starts_with(":1."));
+
+        assert_eq!(
+            broker.request_name(handle.id, "org.example.Service").await,
+            NameRequestResult::PrimaryOwner
+        );
+        broker.unregister_connection(handle.id).await;
+
+        let message = MessageBuilder::method_call()
+            .destination("org.example.Service")
+            .path("/org/example")
+            .member("Ping")
+            .build();
+        broker.route_message(handle.id, message).await;
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn request_and_release_name_cover_owner_states() {
+        let broker = Broker::new();
+        let (first, _first_rx) = broker.create_test_connection().await;
+        let (second, _second_rx) = broker.create_test_connection().await;
+
+        assert_eq!(
+            broker.request_name(first.id, "org.example.Service").await,
+            NameRequestResult::PrimaryOwner
+        );
+        assert_eq!(
+            broker.request_name(first.id, "org.example.Service").await,
+            NameRequestResult::AlreadyOwner
+        );
+        assert_eq!(
+            broker.request_name(second.id, "org.example.Service").await,
+            NameRequestResult::NameExists
+        );
+        assert!(!broker.release_name(second.id, "org.example.Service").await);
+        assert!(broker.release_name(first.id, "org.example.Service").await);
+        assert!(!broker.release_name(first.id, "org.example.Service").await);
+    }
+
+    #[tokio::test]
+    async fn route_message_sends_to_unique_and_well_known_destinations() {
+        let broker = Broker::new();
+        let (sender, _sender_rx) = broker.create_test_connection().await;
+        let (target, mut target_rx) = broker.create_test_connection().await;
+        broker.request_name(target.id, "org.example.Target").await;
+
+        let unique = MessageBuilder::method_call()
+            .destination(&target.unique_name)
+            .path("/org/example")
+            .member("Unique")
+            .serial(1)
+            .build();
+        broker.route_message(sender.id, unique).await;
+        assert_eq!(
+            target_rx.recv().await.unwrap().member().as_deref(),
+            Some("Unique")
+        );
+
+        let well_known = MessageBuilder::method_call()
+            .destination("org.example.Target")
+            .path("/org/example")
+            .member("WellKnown")
+            .serial(2)
+            .build();
+        broker.route_message(sender.id, well_known).await;
+        assert_eq!(
+            target_rx.recv().await.unwrap().member().as_deref(),
+            Some("WellKnown")
+        );
+    }
+
+    #[tokio::test]
+    async fn route_message_broadcasts_signals_but_ignores_destinationless_calls() {
+        let broker = Broker::new();
+        let (sender, mut sender_rx) = broker.create_test_connection().await;
+        let (_target, mut target_rx) = broker.create_test_connection().await;
+
+        broker.route_message(sender.id, signal("Changed")).await;
+        assert_eq!(
+            target_rx.recv().await.unwrap().member().as_deref(),
+            Some("Changed")
+        );
+        assert!(sender_rx.try_recv().is_err());
+
+        let call = MessageBuilder::method_call()
+            .path("/org/example")
+            .member("NoDestination")
+            .build();
+        broker.route_message(sender.id, call).await;
+        assert!(target_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn emits_name_owner_changed_to_specific_connection() {
+        let broker = Broker::new();
+        let (target, mut target_rx) = broker.create_test_connection().await;
+
+        broker
+            .emit_name_owner_changed_to("org.example.Service", "", ":1.7", target.id)
+            .await;
+
+        let message = target_rx.recv().await.unwrap();
+        assert_eq!(message.member().as_deref(), Some("NameOwnerChanged"));
+    }
 }
 
 /// Generate a unique bus ID (similar to UUID format)
