@@ -319,6 +319,19 @@ pub enum NameRequestResult {
     AlreadyOwner = 4,
 }
 
+/// Generate a unique bus ID (similar to UUID format)
+fn generate_bus_id() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    // Create a hex string from timestamp and some additional uniqueness
+    format!("{:032x}", timestamp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,17 +457,4 @@ mod tests {
         let message = target_rx.recv().await.unwrap();
         assert_eq!(message.member().as_deref(), Some("NameOwnerChanged"));
     }
-}
-
-/// Generate a unique bus ID (similar to UUID format)
-fn generate_bus_id() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-
-    // Create a hex string from timestamp and some additional uniqueness
-    format!("{:032x}", timestamp)
 }
