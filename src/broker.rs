@@ -147,11 +147,11 @@ impl Broker {
 
     pub async fn release_name(&self, conn_id: ConnectionId, name: &str) -> bool {
         let mut names = self.inner.names.write().await;
-        if let Some(&owner) = names.get(name) {
-            if owner == conn_id {
-                names.remove(name);
-                return true;
-            }
+        if let Some(&owner) = names.get(name)
+            && owner == conn_id
+        {
+            names.remove(name);
+            return true;
         }
         false
     }
@@ -189,10 +189,10 @@ impl Broker {
             names.get(dest).copied()
         };
 
-        if let Some(id) = conn_id {
-            if let Some(handle) = connections.get(&id) {
-                let _ = handle.tx.send(msg).await;
-            }
+        if let Some(id) = conn_id
+            && let Some(handle) = connections.get(&id)
+        {
+            let _ = handle.tx.send(msg).await;
         }
     }
 

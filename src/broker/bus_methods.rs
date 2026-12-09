@@ -190,11 +190,11 @@ impl Broker {
             .build();
         self.send_to_connection(sender_id, response).await;
 
-        if code == NameRequestResult::PrimaryOwner as u32 {
-            if let Some(owner) = sender_unique_name {
-                self.emit_name_owner_changed_except(&name, "", &owner, sender_id)
-                    .await;
-            }
+        if code == NameRequestResult::PrimaryOwner as u32
+            && let Some(owner) = sender_unique_name
+        {
+            self.emit_name_owner_changed_except(&name, "", &owner, sender_id)
+                .await;
         }
     }
 
@@ -212,11 +212,9 @@ impl Broker {
             .build();
         self.send_to_connection(sender_id, response).await;
 
-        if released {
-            if let Some(old_owner) = sender_unique_name {
-                self.emit_name_owner_changed_except(&name, &old_owner, "", sender_id)
-                    .await;
-            }
+        if released && let Some(old_owner) = sender_unique_name {
+            self.emit_name_owner_changed_except(&name, &old_owner, "", sender_id)
+                .await;
         }
     }
 
