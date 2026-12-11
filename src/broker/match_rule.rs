@@ -80,7 +80,6 @@ fn message_type_name(message_type: MessageType) -> Option<&'static str> {
         MessageType::MethodCall => Some("method_call"),
         MessageType::MethodReturn => Some("method_return"),
         MessageType::Error => Some("error"),
-        #[cfg(test)]
         MessageType::Invalid => None,
     }
 }

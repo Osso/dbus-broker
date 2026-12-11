@@ -177,11 +177,9 @@ impl Broker {
             return;
         };
 
-        let flags = msg.read_body_uint32_at_offset(name.len() + 5);
-        let do_not_queue = flags.is_some_and(|flag| flag & 0x4 != 0);
         let sender_unique_name = self.get_unique_name(sender_id).await;
         let result = self.request_name(sender_id, &name).await;
-        let code = request_name_code(result, do_not_queue);
+        let code = request_name_code(result);
 
         let response = MessageBuilder::method_return()
             .serial(self.next_serial())
@@ -544,7 +542,7 @@ fn is_introspect_request(interface: Option<&str>, member: Option<&str>) -> bool 
     interface == Some(INTROSPECTABLE_INTERFACE) && member == Some("Introspect")
 }
 
-fn request_name_code(result: NameRequestResult, _do_not_queue: bool) -> u32 {
+fn request_name_code(result: NameRequestResult) -> u32 {
     match result {
         NameRequestResult::PrimaryOwner => NameRequestResult::PrimaryOwner as u32,
         NameRequestResult::NameExists => NameRequestResult::NameExists as u32,

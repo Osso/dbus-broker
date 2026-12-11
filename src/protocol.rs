@@ -36,7 +36,6 @@ pub enum Endianness {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageType {
-    #[cfg(test)]
     Invalid = 0,
     MethodCall = 1,
     MethodReturn = 2,
@@ -49,7 +48,6 @@ impl TryFrom<u8> for MessageType {
 
     fn try_from(value: u8) -> Result<Self, <Self as TryFrom<u8>>::Error> {
         match value {
-            #[cfg(test)]
             0 => Ok(MessageType::Invalid),
             1 => Ok(MessageType::MethodCall),
             2 => Ok(MessageType::MethodReturn),
@@ -213,6 +211,7 @@ impl Message {
     }
 
     /// Read uint32 at a specific offset (with 4-byte alignment)
+    #[cfg(test)]
     pub fn read_body_uint32_at_offset(&self, offset: usize) -> Option<u32> {
         let aligned = align4(offset);
         read_le_u32(&self.body, aligned)
@@ -255,6 +254,7 @@ fn read_le_u32(buf: &[u8], offset: usize) -> Option<u32> {
 }
 
 /// Align to 4-byte boundary
+#[cfg(test)]
 fn align4(n: usize) -> usize {
     (n + 3) & !3
 }
