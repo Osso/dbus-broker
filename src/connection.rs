@@ -12,11 +12,6 @@ use crate::protocol::{AuthResponse, AuthState, Message, MessageType, parse_auth_
 const BUFFER_SIZE: usize = 64 * 1024;
 const WRITE_BUFFER_SIZE: usize = 1024;
 
-pub async fn handle_connection(stream: UnixStream, broker: Broker) -> io::Result<()> {
-    let uid = unsafe { libc::getuid() };
-    handle_connection_with_uid(stream, broker, uid).await
-}
-
 pub async fn handle_connection_with_uid(
     stream: UnixStream,
     broker: Broker,

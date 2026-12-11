@@ -44,6 +44,7 @@ impl Message {
         self.get_header_field(HeaderField::Sender)
     }
 
+    #[cfg(test)]
     pub fn get_error_name(&self) -> Option<String> {
         self.get_header_field(HeaderField::ErrorName)
     }

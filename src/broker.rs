@@ -81,6 +81,7 @@ impl Broker {
         (handle, rx)
     }
 
+    #[cfg(test)]
     pub async fn register_connection(&self, tx: mpsc::Sender<Message>) -> ConnectionHandle {
         // Default to current process UID (in production, this would come from socket credentials)
         let uid = unsafe { libc::getuid() };
@@ -256,6 +257,7 @@ impl Broker {
         rules.iter().any(|rule| rule.matches(signal))
     }
 
+    #[cfg(test)]
     async fn emit_name_owner_changed_to(
         &self,
         name: &str,
@@ -314,7 +316,6 @@ impl Broker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameRequestResult {
     PrimaryOwner = 1,
-    InQueue = 2,
     NameExists = 3,
     AlreadyOwner = 4,
 }

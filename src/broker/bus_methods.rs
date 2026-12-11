@@ -544,11 +544,9 @@ fn is_introspect_request(interface: Option<&str>, member: Option<&str>) -> bool 
     interface == Some(INTROSPECTABLE_INTERFACE) && member == Some("Introspect")
 }
 
-fn request_name_code(result: NameRequestResult, do_not_queue: bool) -> u32 {
+fn request_name_code(result: NameRequestResult, _do_not_queue: bool) -> u32 {
     match result {
         NameRequestResult::PrimaryOwner => NameRequestResult::PrimaryOwner as u32,
-        NameRequestResult::InQueue if do_not_queue => NameRequestResult::NameExists as u32,
-        NameRequestResult::InQueue => NameRequestResult::InQueue as u32,
         NameRequestResult::NameExists => NameRequestResult::NameExists as u32,
         NameRequestResult::AlreadyOwner => NameRequestResult::AlreadyOwner as u32,
     }

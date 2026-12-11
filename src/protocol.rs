@@ -36,6 +36,7 @@ pub enum Endianness {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageType {
+    #[cfg(test)]
     Invalid = 0,
     MethodCall = 1,
     MethodReturn = 2,
@@ -48,6 +49,7 @@ impl TryFrom<u8> for MessageType {
 
     fn try_from(value: u8) -> Result<Self, <Self as TryFrom<u8>>::Error> {
         match value {
+            #[cfg(test)]
             0 => Ok(MessageType::Invalid),
             1 => Ok(MessageType::MethodCall),
             2 => Ok(MessageType::MethodReturn),
@@ -60,7 +62,6 @@ impl TryFrom<u8> for MessageType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderField {
-    Invalid = 0,
     Path = 1,
     Interface = 2,
     Member = 3,
@@ -69,7 +70,6 @@ pub enum HeaderField {
     Destination = 6,
     Sender = 7,
     Signature = 8,
-    UnixFds = 9,
 }
 
 bitflags::bitflags! {
@@ -207,6 +207,7 @@ impl Message {
     }
 
     /// Read body as a single uint32
+    #[cfg(test)]
     pub fn read_body_uint32(&self) -> Option<u32> {
         read_le_u32(&self.body, 0)
     }
@@ -218,11 +219,13 @@ impl Message {
     }
 
     /// Read body as a boolean (D-Bus boolean is 4 bytes)
+    #[cfg(test)]
     pub fn read_body_bool(&self) -> Option<bool> {
         self.read_body_uint32().map(|v| v != 0)
     }
 
     /// Read body as an array of strings
+    #[cfg(test)]
     pub fn read_body_string_array(&self) -> Option<Vec<String>> {
         let array_len = read_le_u32(&self.body, 0)? as usize;
         let mut pos = 4;

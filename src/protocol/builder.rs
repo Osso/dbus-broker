@@ -18,6 +18,7 @@ pub struct MessageBuilder {
 }
 
 impl MessageBuilder {
+    #[cfg(test)]
     pub fn method_call() -> Self {
         Self::new(MessageType::MethodCall)
     }
